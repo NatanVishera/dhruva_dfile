@@ -161,10 +161,9 @@ export function applyIconFilter(actor) {
 }
 
 export function setupDragAndDrop(btn, app, dockUI) {
+    const externalDrop = ensureExternalDrop(dockUI);
     if (Settings.lockIcons) return;
     if (app && app.is_module) return;
-
-    const externalDrop = ensureExternalDrop(dockUI);
 
     btn.connectObject('button-press-event', () => {
         btn._wasDragged = false;
@@ -215,12 +214,12 @@ export function setupDragAndDrop(btn, app, dockUI) {
         },
 
         acceptDrop: function (source) {
-            if (externalDrop.isExternal(source)) return false;
+            if (externalDrop.isExternal(source) || !externalDrop.isDockIcon(source)) return false;
             return this._handleMergeOrDrop(source);
         },
 
         handleDragOver: (source) => {
-            if (externalDrop.isExternal(source)) return DND.DragMotionResult.CONTINUE;
+            if (externalDrop.isExternal(source) || !externalDrop.isDockIcon(source)) return DND.DragMotionResult.CONTINUE;
 
             const mainActor = dockUI.actor;
             const sourceBtn = _sourceButton(source);
