@@ -20,7 +20,9 @@
 import Gio from 'gi://Gio';
 import Clutter from 'gi://Clutter';
 import Shell from 'gi://Shell';
+import GLib from 'gi://GLib';
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { isActorAlive } from '../core/Utils.js';
 import { Settings } from '../core/SettingsManager.js';
@@ -35,6 +37,7 @@ const DOCK_EDGE_MARGIN = 10;
 const DEFAULT_ICON_SPACING = 6;
 const GAP_SLOTS = 1.0;
 const GAP_SLIDE_MS = 180;
+const FOCUS_HOVER_DELAY_MS = 500;
 
 export function sourceDelegate(source) {
     return (source && source._delegate) || source || {};
@@ -119,6 +122,9 @@ class ExternalDrop {
         this._dockUI = dockUI;
         this._active = false;
         this._bgSpread = 0;
+        this._focusTimeoutId = 0;
+        this._focusButton = null;
+        this._focusSource = null;
         this._trackedDragActors = new Set();
         this._monitor = { dragMotion: event => this._onDragMotion(event) };
 
@@ -137,6 +143,7 @@ class ExternalDrop {
 
     destroy() {
         DND.removeDragMonitor(this._monitor);
+        this._clearFocusTimeout();
         this._end();
 
         this._trackedDragActors.forEach(dragActor => {
@@ -151,6 +158,10 @@ class ExternalDrop {
 
     isExternal(source) {
         return this._externalApp(source) !== null;
+    }
+
+    isDockIcon(source) {
+        return this._isDockIcon(source);
     }
 
     _isDockIcon(source) {
@@ -179,7 +190,22 @@ class ExternalDrop {
 
     _onDragMotion({ source, dragActor }) {
         const app = this._externalApp(source);
-        if (app === null || Settings.lockIcons) return DND.DragMotionResult.CONTINUE;
+        if (app === null) {
+            if (!this._isDockIcon(source)) {
+                const [x, y] = global.get_pointer();
+                this._focusAppUnderPointer(x, y, source);
+            } else {
+                this._clearFocusTimeout();
+            }
+            this._end();
+            return DND.DragMotionResult.CONTINUE;
+        }
+
+        this._clearFocusTimeout();
+        if (Settings.lockIcons) {
+            this._end();
+            return DND.DragMotionResult.CONTINUE;
+        }
 
         this._shrink(dragActor);
 
@@ -188,6 +214,56 @@ class ExternalDrop {
         else this._end();
 
         return DND.DragMotionResult.CONTINUE;
+    }
+
+    _focusAppUnderPointer(x, y, source) {
+        const buttons = getDockButtons(this._dockUI.actor);
+        const button = buttons.find(candidate => {
+            const app = candidate._delegate && candidate._delegate.app;
+            if (!isSlotButton(candidate) || !app || !app.get_windows) return false;
+            const [left, top] = candidate.get_transformed_position();
+            const [width, height] = candidate.get_transformed_size();
+            return x >= left && x <= left + width && y >= top && y <= top + height;
+        }) || null;
+
+        if (!button) {
+            this._clearFocusTimeout();
+            return;
+        }
+        if (this._focusButton === button && this._focusSource === source) return;
+
+        this._clearFocusTimeout();
+        this._focusButton = button;
+        this._focusSource = source;
+        this._focusTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FOCUS_HOVER_DELAY_MS, () => {
+            this._focusTimeoutId = 0;
+            if (!isActorAlive(button) || !this._dockUI.boxActor.contains(button)) {
+                this._focusButton = null;
+                this._focusSource = null;
+                return GLib.SOURCE_REMOVE;
+            }
+
+            const app = button._delegate && button._delegate.app;
+            if (app && app.get_state() === Shell.AppState.RUNNING) {
+                const windows = app.get_windows();
+                if (windows.length > 0) {
+                    const focusedWindow = global.display.get_focus_window();
+                    if (!windows.includes(focusedWindow) || focusedWindow.minimized) {
+                        Main.activateWindow(windows.find(window => !window.minimized) || windows[0]);
+                    }
+                }
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _clearFocusTimeout() {
+        if (this._focusTimeoutId) {
+            GLib.source_remove(this._focusTimeoutId);
+            this._focusTimeoutId = 0;
+        }
+        this._focusButton = null;
+        this._focusSource = null;
     }
 
     _shrink(dragActor) {
